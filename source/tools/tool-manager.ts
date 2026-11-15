@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
 import {getAppConfig} from '@/config/index';
-import {getBraveSearchApiKey} from '@/config/nanocoder-tools-config';
 import {buildToolEntry} from '@/custom-tools/build-tool';
 import {CustomToolLoader} from '@/custom-tools/loader';
 // Type-only import — the `MCPClient` runtime value is loaded dynamically
@@ -187,11 +186,6 @@ export class ToolManager {
 			return;
 		}
 		this.registry = ToolRegistry.fromToolExports(getAllToolExports());
-
-		// Remove web_search if no Brave Search API key is configured
-		if (!getBraveSearchApiKey()) {
-			this.registry.unregister('web_search');
-		}
 	}
 
 	/**
