@@ -30,15 +30,134 @@ interface BraveSearchResponse {
 	};
 }
 
+const decodeHtmlEntities = (text: string): string => {
+	return text
+		.replace(/&amp;/g, '&')
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&quot;/g, '"')
+		.replace(/&#x27;/g, "'")
+		.replace(/&#39;/g, "'")
+		.replace(/&apos;/g, "'")
+		.replace(/&nbsp;/g, ' ')
+		.replace(/&#(\d+);/g, (_, dec) => {
+			try {
+				return String.fromCharCode(parseInt(dec, 10));
+			} catch {
+				return _;
+			}
+		});
+};
+
+const executeDuckDuckGoSearch = async (args: SearchArgs): Promise<string> => {
+	const maxResults = args.max_results ?? DEFAULT_WEB_SEARCH_RESULTS;
+	const encodedQuery = encodeURIComponent(args.query);
+	const searchUrl = `https://html.duckduckgo.com/html/?q=${encodedQuery}`;
+
+	const response = await fetch(searchUrl, {
+		headers: {
+			'User-Agent':
+				'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+			Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+			'Accept-Language': 'en-US,en;q=0.5',
+		},
+		signal: AbortSignal.timeout(TIMEOUT_WEB_SEARCH_MS),
+	});
+
+	if (!response.ok) {
+		throw new Error(
+			`DuckDuckGo HTTP ${response.status}: ${response.statusText}`,
+		);
+	}
+
+	const html = await response.text();
+	const parts = html.split(/class="[^"]*result__body[^"]*"/);
+	const results: BraveSearchResult[] = [];
+
+	for (let i = 1; i < parts.length && results.length < maxResults; i++) {
+		const part = parts[i];
+		if (!part) continue;
+
+		const titleMatch =
+			/<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/.exec(
+				part,
+			);
+		const snippetMatch =
+			/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/.exec(part);
+
+		if (titleMatch && titleMatch[1] && titleMatch[2]) {
+			const rawHref = titleMatch[1];
+			const title = decodeHtmlEntities(
+				titleMatch[2].replace(/<[^>]+>/g, '').trim(),
+			);
+
+			let cleanUrl = rawHref;
+			try {
+				const parsed = new URL(rawHref, 'https://duckduckgo.com');
+				const uddg = parsed.searchParams.get('uddg');
+				if (uddg) {
+					cleanUrl = decodeURIComponent(uddg);
+				}
+			} catch {
+				cleanUrl = rawHref;
+			}
+
+			const description =
+				snippetMatch && snippetMatch[1]
+					? decodeHtmlEntities(snippetMatch[1].replace(/<[^>]+>/g, '').trim())
+					: undefined;
+
+			results.push({
+				title,
+				url: cleanUrl,
+				description,
+			});
+		}
+	}
+
+	if (results.length === 0) {
+		return `No results found for query: "${args.query}"`;
+	}
+
+	let formattedResults = `# Web Search Results: "${args.query}"\n\n`;
+
+	for (let i = 0; i < results.length; i++) {
+		const result = results[i];
+		if (!result) continue;
+		formattedResults += `## ${i + 1}. ${result.title}\n\n`;
+		formattedResults += `**URL:** ${result.url}\n\n`;
+		if (result.description) {
+			formattedResults += `${result.description}\n\n`;
+		}
+		formattedResults += '---\n\n';
+	}
+
+	return formattedResults;
+};
+
 export const executeWebSearch = async (
 	args: SearchArgs,
 	apiKeyOverride?: string,
 ): Promise<string> => {
-	const apiKey = apiKeyOverride ?? getBraveSearchApiKey();
+	const apiKey =
+		apiKeyOverride !== undefined ? apiKeyOverride : getBraveSearchApiKey();
+
+	// If no Brave API key is configured, fallback transparently to keyless DuckDuckGo
 	if (!apiKey) {
-		throw new Error(
-			'Brave Search API key not configured. Add it to agents.config.json under nanocoderTools.webSearch.apiKey',
-		);
+		try {
+			return await executeDuckDuckGoSearch(args);
+		} catch (error: unknown) {
+			if (
+				error instanceof Error &&
+				(error.name === 'AbortError' || error.name === 'TimeoutError')
+			) {
+				throw new Error('Search request timeout');
+			}
+			if (error instanceof Error) {
+				throw error;
+			}
+			throw new Error(`Web search failed: Unknown error`);
+		}
 	}
 
 	const maxResults = args.max_results ?? DEFAULT_WEB_SEARCH_RESULTS;
@@ -162,7 +281,9 @@ function WebSearchFormatterComponent({
 			</Box>
 			<Box>
 				<Text color={colors.secondary}>Engine: </Text>
-				<Text color={colors.text}>Brave Search API</Text>
+				<Text color={colors.text}>
+					{getBraveSearchApiKey() ? 'Brave Search API' : 'DuckDuckGo (Keyless)'}
+				</Text>
 			</Box>
 			{result && (
 				<>

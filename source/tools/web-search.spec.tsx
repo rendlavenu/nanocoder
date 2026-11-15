@@ -226,7 +226,7 @@ test('webSearchFormatter renders with query', t => {
 	t.truthy(output);
 	t.regex(output!, /web_search/);
 	t.regex(output!, /test search/);
-	t.regex(output!, /Brave Search API/);
+	t.regex(output!, /(Brave Search API|DuckDuckGo)/);
 });
 
 test('webSearchFormatter shows result count when result provided', t => {
@@ -366,17 +366,41 @@ test('webSearchFormatter counts results correctly from markdown', t => {
 // ExecuteWebSearch - API Tests
 // ============================================================================
 
-test('executeWebSearch throws when no API key configured', async t => {
+test('executeWebSearch falls back to DuckDuckGo when no API key configured', async t => {
 	if (!executeWebSearch) {
 		t.pass('Skipping test - web-search module not available');
 		return;
 	}
 
-	// Pass empty string as apiKeyOverride to simulate no API key
-	await t.throwsAsync(
-		async () => await executeWebSearch({query: 'test'}, ''),
-		{message: /API key not configured/},
-	);
+	const originalFetch = globalThis.fetch;
+	const mockHtml = `
+		<div class="result__body">
+			<h2 class="result__title">
+				<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdoc&amp;rut=123">Example Doc</a>
+			</h2>
+			<a class="result__snippet">This is an example snippet.</a>
+		</div>
+	`;
+
+	globalThis.fetch = (async (url: string) => {
+		t.true(url.includes('html.duckduckgo.com'));
+		return {
+			ok: true,
+			status: 200,
+			statusText: 'OK',
+			text: async () => mockHtml,
+		} as any;
+	}) as any;
+
+	try {
+		const result = await executeWebSearch({query: 'test'}, '');
+		t.regex(result, /# Web Search Results/);
+		t.regex(result, /Example Doc/);
+		t.regex(result, /https:\/\/example\.com\/doc/);
+		t.regex(result, /This is an example snippet\./);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
 });
 
 test('executeWebSearch throws on invalid API key (401)', async t => {
